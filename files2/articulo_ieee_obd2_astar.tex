@@ -1,0 +1,366 @@
+% =====================================================================
+% Compilar con:  pdflatex articulo_ieee_obd2_astar.tex  (x2)
+% Requiere: IEEEtran.cls, babel-spanish, booktabs, algorithm, algorithmicx,
+%           amsmath, amsthm, graphicx, cite.
+% Figuras:  figura1_grafo_estados.png, figura2_escalabilidad.png (misma carpeta)
+% =====================================================================
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-tabla]{babel}
+\addto\captionsspanish{\renewcommand{\figurename}{Fig.}}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{cite}
+\usepackage{textcomp}
+\usepackage{url}
+
+% --- Macros de notación -------------------------------------------------
+\newcommand{\hphy}{h_{\mathrm{PHY}}}
+\newcommand{\Astar}{A^{*}}
+\newcommand{\Imeta}{I_{\mathrm{meta}}}
+\newcommand{\Lmax}{L_{\max}}
+\newcommand{\tmeta}{\tau_{\mathrm{meta}}}
+\newcommand{\rmax}{r_{\max}}
+\newcommand{\lmin}{l_{\min}}
+\newcommand{\Fone}{F_1}
+
+\theoremstyle{plain}
+\newtheorem{theorem}{Teorema}
+\newtheorem{corollary}{Corolario}
+\theoremstyle{remark}
+\newtheorem{remark}{Observación}
+\renewcommand{\proofname}{Demostración}
+
+% --- Pseudocódigo en español -------------------------------------------
+\floatname{algorithm}{Algoritmo}
+\algrenewcommand\algorithmicrequire{\textbf{Entrada:}}
+\algrenewcommand\algorithmicensure{\textbf{Salida:}}
+\algrenewcommand\algorithmicwhile{\textbf{mientras}}
+\algrenewcommand\algorithmicdo{\textbf{hacer}}
+\algrenewcommand\algorithmicif{\textbf{si}}
+\algrenewcommand\algorithmicthen{\textbf{entonces}}
+\algrenewcommand\algorithmicforall{\textbf{para cada}}
+\algrenewcommand\algorithmicreturn{\textbf{retornar}}
+\algrenewcommand\algorithmicend{\textbf{fin}}
+
+\begin{document}
+\decimalpoint
+
+\title{Optimización Heurística de Telemetría Vehicular OBD-II mediante Búsqueda $A^{*} + h_{\mathrm{PHY}}$ y Detección de Anomalías con Isolation Forest en Bus SAE J1850 PWM}
+
+\author{\IEEEauthorblockN{Salvador Francisco Reyes Tovar, Emiliano Avilés Sánchez, José Eduardo Castillo Flores,\\
+Luis Haziel Isidoro Ocampo, Eduardo Gabriel Juárez Becerra y Bryan Jesús Saldaña Villamil}
+\IEEEauthorblockA{Ingeniería en Tecnologías de la Información e Innovación Digital\\
+Universidad Tecnológica Emiliano Zapata, Morelos, México\\
+\{20243ds108, 20243ds107, 20243ds106, 20243ds097, 20233tn109, 20233tn115\}@utez.edu.mx}}
+
+\maketitle
+
+%======================================================================
+\begin{abstract}
+Los vehículos con interfaz heredada SAE J1850 PWM (41.6~kbps) limitan la telemetría OBD-II: en una captura de $\approx$58~min de un Ford Focus 2002 (ECU EEC-V), el sondeo secuencial de los 14 PIDs monitoreados requiere $\approx$1{,}555~ms por ciclo. Este trabajo formula la selección de PIDs como una búsqueda en el espacio de subconjuntos, representados como máscaras de bits, con costo igual a la latencia acumulada del bus, un presupuesto $\Lmax$ y una meta de calidad de detección de anomalías, $\Fone \ge \tmeta$, evaluada con Isolation Forest. Se propone $\Astar$ con la heurística física $\hphy(S)=\lceil \Delta I(S)/\rmax(S)\rceil\,\lmin(S)$, para la cual se demuestra admisibilidad y consistencia bajo una condición de necesidad informativa de la meta. En tres escenarios semisintéticos ($n=6,10,14$ PIDs) construidos sobre la captura real y repetidos 10 veces, todos los algoritmos alcanzan $\Fone \ge 0.959$. Frente a UCS, $\Astar + \hphy$ reduce los nodos expandidos en 51.4\%, 73.7\% y 24.3\% y el tiempo del Nivel 3 en 86.2\% (con caché de $\Fone$ compartida entre algoritmos). En los Niveles 1 y 2 el costo coincide con el óptimo de UCS; en el Nivel 3 la condición de admisibilidad no se verifica y el costo (69.9~ms) supera el óptimo (59.0~ms) en 18.5\%, aunque resulta 16.9\% menor que el de GBFS (84.1~ms).
+\end{abstract}
+
+\begin{IEEEkeywords}
+OBD-II, SAE J1850, búsqueda $A^{*}$, heurística admisible, Isolation Forest, selección de PIDs, detección de anomalías, telemetría vehicular.
+\end{IEEEkeywords}
+
+%======================================================================
+\section{Introducción}
+El diagnóstico a bordo de segunda generación (OBD-II) expone parámetros de la unidad de control del motor (ECU) mediante identificadores de parámetro (PIDs) definidos en SAE J1979~\cite{sae1979}. En vehículos anteriores a la adopción generalizada de CAN, como el Ford Focus 2002 con ECU EEC-V, el transporte físico es SAE J1850 PWM a 41.6~kbps~\cite{sae1850}. Este enlace es un recurso escaso: cada PID consume una transacción solicitud--respuesta y el muestreo de varios sensores se serializa.
+
+En nuestra captura real exportada con FORScan~\cite{forscan}, de $\approx$58~min y 14 PIDs, el sondeo secuencial completo requiere $\approx$1{,}555~ms por ciclo ($\approx$0.64~Hz). Esa tasa no permite observar transitorios del motor y obliga a elegir qué sensores consultar dentro de un presupuesto de latencia. Una selección por relevancia estadística ignora que los costos de adquisición difieren y que la utilidad diagnóstica depende de la combinación de variables.
+
+La detección de anomalías no supervisada es una opción natural para fallas incipientes sin etiquetas~\cite{chandola2009}; Isolation Forest~\cite{liu2008} aísla observaciones atípicas con bajo costo de entrenamiento. Sin embargo, evaluar un subconjunto de PIDs exige entrenar un modelo y la búsqueda exhaustiva sobre $2^{n}$ subconjuntos no escala; se requiere minimizar las evaluaciones acotando el costo restante con información física.
+
+Este artículo trata la selección de PIDs como un problema de búsqueda de costo mínimo sobre el retículo de subconjuntos y emplea el algoritmo $\Astar$~\cite{hart1968} con una heurística derivada de la física del bus. Las contribuciones son:
+(1)~Una formulación de planificación $\langle \mathcal{S}, S_0, \mathcal{A}, T, g, \mathcal{G}\rangle$ con costo igual a la latencia del bus y meta definida por el $\Fone$ de un detector Isolation Forest. (2)~La heurística $\hphy$, con demostración de admisibilidad y consistencia condicionadas a una hipótesis explícita sobre la meta (Sección~III). (3)~Una arquitectura MVC desacoplada y un pipeline KDD/ETL sobre telemetría real, con evaluador de $\Fone$ en caché. (4)~Una evaluación comparativa frente a UCS y GBFS en tres niveles, con análisis de las condiciones en que la garantía de optimalidad no se cumple.
+
+%======================================================================
+\section{Trabajos Relacionados}
+\textbf{Selección estática de características.} Los métodos tipo \textit{filter} ordenan las variables por relevancia; criterios como máxima relevancia y mínima redundancia (mRMR)~\cite{peng2005} y la revisión de Guyon y Elisseeff~\cite{guyon2003} son referencias del área. Estos métodos no incorporan el costo físico ni un presupuesto duro. Los métodos \textit{wrapper} evalúan subconjuntos con el propio modelo y formulan el problema como búsqueda en el espacio de subconjuntos~\cite{kohavi1997}, pero usan criterios de mejor-primero sin una cota inferior del costo restante.
+
+\textbf{Selección sensible al costo y sondeo en buses automotrices.} La selección con costo de adquisición se ha abordado añadiendo un término de costo a filtros como CFS y mRMR~\cite{bolon2014} y como un problema de satisfacción de restricciones con presupuesto, resuelto por retroceso y heurísticas~\cite{min2014}. En ambos el costo es un escalar estático por variable, la meta es supervisada y no se modela el enlace físico ni se deriva de él una cota del costo restante. En CAN, el análisis de latencia se centra en tiempos de respuesta de peor caso de mensajes periódicos con prioridades fijas~\cite{tindell1995,davis2007}, un bus de alta velocidad con arbitraje por identificador que difiere del sondeo secuencial solicitud--respuesta de PIDs. Las revisiones sobre aprendizaje con OBD-II indican que la tasa de muestreo depende del número de PIDs, del protocolo y de la carga de la ECU~\cite{michailidis2025}, sin proponer una selección con presupuesto de latencia. En la literatura consultada no hallamos trabajos que acoplen una cota física admisible del costo restante con búsqueda informada para minimizar las evaluaciones de un detector no supervisado sobre SAE J1850 PWM (41.6~kbps); esa es la brecha que aborda $\Astar+\hphy$.
+
+\textbf{Detección de anomalías en datos vehiculares.} Se han propuesto detectores basados en entropía sobre redes intra-vehiculares~\cite{muter2011}, sistemas de alerta sobre datos OBD-II~\cite{narayanan2016} y redes no supervisadas para tráfico CAN de alta dimensión~\cite{hanselmann2020}. En general asumen disponibles todas las señales y no optimizan qué sensores consultar bajo restricciones de bus.
+
+\textbf{Búsqueda no informada, voraz e informada.} UCS expande por costo acumulado y es óptima con costos positivos~\cite{russell2020}; la búsqueda voraz de mejor-primero (GBFS) ordena por la heurística~\cite{doran1966} y no garantiza optimalidad. $\Astar$ combina ambos criterios y es óptimo con heurística admisible~\cite{hart1968}; con heurística consistente no requiere reabrir nodos~\cite{dechter1985,russell2020}. Aquí se propone una heurística construida con restricciones físicas del bus.
+
+%======================================================================
+\section{Formulación Matemática del Problema}
+
+\subsection{Espacio de estados y representación en máscaras de bits}
+Sea $\mathcal{P}=\{p_0,\dots,p_{n-1}\}$ el catálogo de PIDs. Un estado es un subconjunto $S\subseteq\mathcal{P}$, representado por el entero
+\begin{equation}
+s(S)=\sum_{i:\,p_i\in S}2^{\,i}\in\{0,\dots,2^{n}-1\}.
+\label{eq:mask}
+\end{equation}
+La pertenencia se prueba con \texttt{s \& (1\textless\textless i)} y la transición con \texttt{s | (1\textless\textless i)}, ambas en $O(1)$.
+
+\subsection{Costo por latencia de bus}
+Cada PID $p_i$ tiene una latencia nominal $\ell_i>0$ (ms). Las acciones y la función de costo son
+\begin{align}
+\mathcal{A}(S)&=\{a_i : p_i\notin S,\; g(S)+\ell_i\le \Lmax\},\label{eq:actions}\\
+T(S,a_i)&=S\cup\{p_i\},\qquad c(S,a_i)=\ell_i,\label{eq:trans}\\
+g(S)&=\sum_{p_i\in S}\ell_i.\label{eq:g}
+\end{align}
+Como $g$ es aditiva, \emph{no depende del orden} en que se agregan los PIDs: todo camino a $S$ tiene el mismo costo. La restricción $g(S)\le \Lmax$ poda los estados no factibles.
+
+\subsection{Meta y modelo de información}
+La calidad de un estado se mide con el $\Fone$ de un detector Isolation Forest entrenado solo con los PIDs de $S$ (Sección~IV-C), tomando la clase anómala como positiva. La meta es
+\begin{equation}
+\mathcal{G}=\{S\neq\emptyset:\ \Fone(S)\ge\tmeta\}.
+\label{eq:goal}
+\end{equation}
+Para guiar la búsqueda se asigna a cada PID un puntaje de relevancia $r_i\in[0.05,1]$ calculado fuera de línea. En la implementación,
+\begin{align}
+\rho_i&=0.6\,\frac{\mathrm{MI}_i}{\max_j \mathrm{MI}_j+\varepsilon}+0.4\,\frac{\delta_i}{\max_j\delta_j+\varepsilon},\\
+r_i&=\mathrm{clip}\!\left(\frac{\rho_i}{\max_j\rho_j},\,0.05,\,1\right),
+\label{eq:ri}
+\end{align}
+donde $\mathrm{MI}_i$ es la información mutua entre el PID estandarizado y la etiqueta, estimada por vecinos más cercanos~\cite{ross2014}, y $\delta_i=\lvert\bar{z}_i^{\,\mathrm{anom}}\rvert+\sigma_i^{\,\mathrm{anom}}$ es el desplazamiento de la clase anómala en unidades estandarizadas. Por tanto, $r_i$ es un puntaje compuesto normalizado (no es información mutua pura). La información acumulada y el déficit son
+\begin{equation}
+I(S)=\sum_{p_i\in S}r_i,\qquad \Delta I(S)=\max\{0,\ \Imeta-I(S)\},
+\label{eq:info}
+\end{equation}
+con $\Imeta=\kappa\cdot\max_i r_i=\kappa$, y $\kappa\in\{1.45,1.65,1.80\}$ para los Niveles 1--3. El modelo es aditivo: no representa redundancia entre sensores.
+
+\subsection{Heurística física $\hphy$}
+Sea $\bar{S}=\mathcal{P}\setminus S$, $\rmax(S)=\max_{p_i\in\bar{S}}r_i$ y $\lmin(S)=\min_{p_i\in\bar{S}}\ell_i$. Se define
+\begin{equation}
+\hphy(S)=\left\lceil\frac{\Delta I(S)}{\rmax(S)}\right\rceil\lmin(S),
+\label{eq:hphy}
+\end{equation}
+con $\hphy(S)=0$ si $\Delta I(S)=0$ o $\bar{S}=\emptyset$. La interpretación es la siguiente: cada sensor adicional aporta a lo sumo $\rmax(S)$ de información, por lo que se necesitan al menos $\lceil\Delta I/\rmax\rceil$ sensores, y cada uno cuesta al menos $\lmin(S)$. Es una relajación que desacopla $\rmax$ y $\lmin$ (pueden corresponder a sensores distintos), computable en $O(n)$.
+
+\subsection{Admisibilidad y consistencia}
+Sea $h^{*}(S)$ el costo mínimo para llegar a un estado meta desde $S$. La meta \eqref{eq:goal} se define por $\Fone$, mientras que \eqref{eq:hphy} depende de $\Imeta$; la conexión entre ambas es la siguiente hipótesis.
+
+\medskip
+\noindent\textbf{(A1) Necesidad informativa.} Todo estado meta cumple $I(S')\ge\Imeta$, es decir, $\mathcal{G}\subseteq\{S': I(S')\ge\Imeta\}$.
+
+\begin{theorem}[Admisibilidad]
+Bajo (A1), $\hphy(S)\le h^{*}(S)$ para todo estado $S$ desde el que existe una meta alcanzable.
+\end{theorem}
+\begin{proof}
+Si $\Delta I(S)=0$, $\hphy(S)=0\le h^{*}(S)$. En otro caso, sea $S'\supseteq S$ una meta alcanzable y $D=S'\setminus S$ con $k=\lvert D\rvert$. Por (A1), $I(S)+\sum_{p_i\in D}r_i\ge\Imeta$, es decir, $\sum_{p_i\in D}r_i\ge\Delta I(S)$. Como $r_i\le\rmax(S)$ para $p_i\in D\subseteq\bar S$, se tiene $k\,\rmax(S)\ge\Delta I(S)$ y, por ser $k$ entero, $k\ge\lceil\Delta I(S)/\rmax(S)\rceil$. Dado que $\ell_i\ge\lmin(S)$ para todo $p_i\in D$, el costo del camino a $S'$ es $\sum_{p_i\in D}\ell_i\ge k\,\lmin(S)\ge\hphy(S)$. Esto vale para toda meta alcanzable; en particular, para la de menor costo. \qedhere
+\end{proof}
+
+\begin{theorem}[Consistencia]
+Bajo (A1), para todo $S$ y toda acción $a_j$ con $S'=S\cup\{p_j\}$ se cumple $\hphy(S)\le \ell_j+\hphy(S')$.
+\end{theorem}
+\begin{proof}
+Con $\mathcal{G}\neq\emptyset$ se tiene $I(\mathcal{P})\ge\Imeta$ por (A1), de modo que $\Delta I(S')>0$ implica $\bar{S}'\neq\emptyset$. Sea $k=\lceil\Delta I(S)/\rmax(S)\rceil$ y $k'=\lceil\Delta I(S')/\rmax(S')\rceil$.
+\emph{Caso 1:} $\Delta I(S')=0$. Entonces $\Delta I(S)\le r_j\le\rmax(S)$, luego $k\le1$ y $\hphy(S)\le\lmin(S)\le\ell_j=\ell_j+\hphy(S')$.
+\emph{Caso 2:} $\Delta I(S')>0$. Entonces $\Delta I(S')=\Delta I(S)-r_j$. Como $\rmax(S')\le\rmax(S)$ y $r_j\le\rmax(S)$,
+\[
+\frac{\Delta I(S)-r_j}{\rmax(S')}\ \ge\ \frac{\Delta I(S)-\rmax(S)}{\rmax(S)}=\frac{\Delta I(S)}{\rmax(S)}-1,
+\]
+de donde $k'\ge k-1$. Además $\lmin(S')\ge\lmin(S)$ y $\ell_j\ge\lmin(S)$. Por tanto $\ell_j+\hphy(S')\ge\lmin(S)+(k-1)\lmin(S)=\hphy(S)$. \qedhere
+\end{proof}
+
+\begin{corollary}
+Bajo (A1), $\Astar$ con $\hphy$, lista cerrada y prueba de meta al expandir devuelve un estado meta de costo mínimo entre los estados factibles, sin reabrir nodos.
+\end{corollary}
+Esto se sigue de~\cite{hart1968,dechter1985}; la poda por $\Lmax$ solo elimina estados y no reduce $h^{*}$.
+
+\begin{remark}
+La implementación evalúa la meta solo con $\Fone(S)\ge\tmeta$ y no verifica (A1); la optimalidad de $\Astar+\hphy$ es, por tanto, condicional y se contrasta en la Sección~V.
+\end{remark}
+
+%======================================================================
+\section{Arquitectura del Sistema y Metodología Experimental}
+
+\subsection{Arquitectura MVC desacoplada}
+El sistema separa modelo, vista y control en cuatro módulos Python: \texttt{etl\_evaluator.py} (pipeline ETL, cálculo de $r_i$, escenarios y evaluador $\Fone(S)$ con caché), \texttt{search\_engine.py} (UCS, GBFS y $\Astar+\hphy$ sobre máscaras enteras, con trazas opcionales), \texttt{run\_benchmark.py} (repeticiones, estadísticas y figuras) y \texttt{ui\_dashboard.py} (interfaz Tkinter + Matplotlib que anima el grafo de exploración y muestra los PIDs activos y la ocupación del bus). La medición de tiempo (\texttt{time.perf\_counter()}) encierra solo el ciclo principal de búsqueda; el registro de trazas se desactiva en el benchmark y se activa únicamente para la interfaz. El intervalo medido incluye las llamadas al evaluador $\Fone$.
+
+\subsection{Pipeline KDD/ETL sobre la captura del Ford Focus 2002}
+El flujo sigue el esquema KDD~\cite{fayyad1996}.
+
+\textbf{Adquisición y Extract.} La captura de $\approx$58~min se obtuvo en un Ford Focus 2002 (ECU EEC-V) con un transceptor ELM327 v1.5 conectado al puerto diagnóstico OBD-II (capa física SAE J1850 PWM, 41.6~kbps) y se registró con FORScan~\cite{forscan} durante un ciclo de conducción mixto (ralentí y crucero ligero). El muestreo original es irregular, pues cada PID requiere una transacción solicitud--respuesta serializada. La sobrecarga de comunicación del puente ELM327 v1.5 y los tiempos de respuesta de la ECU explican la brecha entre la suma de latencias nominales del bus (406~ms, Tabla~I) y el ciclo empírico medido ($\approx$1{,}555~ms). Se carga el CSV de FORScan (separador \texttt{;}, nulos \texttt{-}) con 14 PIDs.
+
+\textbf{Transform.} Las variables categóricas se codifican (\texttt{FUELSYS}: lazo abierto $=0$, cerrado $=1$; \texttt{TP\_F}: NO $=0$, SI $=1$), se consolidan marcas de tiempo duplicadas conservando la última y se remuestrea a una rejilla uniforme de $\Delta t=100$~ms (10~Hz) por interpolación lineal, lo que arroja $\approx$34{,}800 muestras por PID.
+
+\textbf{Load (construcción de escenarios).} Para cada nivel y semilla se filtra la captura a $75\le\mathrm{ECT}<104$~\textdegree C y se muestrean 1{,}600 filas con reemplazo. Diez PIDs se reemplazan por una operación normal bimodal paramétrica (ralentí y crucero ligero); \texttt{TP\_F}, \texttt{EGRVR}, \texttt{VSS} y \texttt{FUELSYS} conservan los valores de la captura y solo intervienen en el Nivel~3 ($n=14$). La partición responde a dos requisitos. Primero, el modelo paramétrico garantiza una línea base sana libre de fallas reales no etiquetadas, que en la captura de un solo vehículo no pueden descartarse. Segundo, permite controlar con exactitud la inyección de anomalías acopladas multivariadas: cada marginal es normal y la falla solo es observable combinando 2--4 sensores, de modo que ningún PID aislado basta y la estructura de la solución es conocida por construcción. Las cuatro variables reales son discretas o acotadas (indicadores binarios, velocidad con masa en cero, comando porcentual), que una normal representaría mal, y conservarlas ancla el escenario a la dinámica de la captura. Se inyectan 480 anomalías (30\% de 1{,}600) copiando las primeras 480 filas sanas y perturbando de forma acoplada: Nivel~1, \texttt{RPM}, \texttt{MAF} y \texttt{LONGFT1} con valores incoherentes entre sí; Nivel~2, \texttt{ECT}, \texttt{IAT}, \texttt{VPWR} y \texttt{ENGLOAD}; Nivel~3, \texttt{LONGFT1}, \texttt{ECT}, \texttt{VPWR} y \texttt{VSS}$\approx0$, cuya suma nominal de latencias es 108~ms$\le115$~ms. El entrenamiento usa 1{,}120 filas sanas (70\%); la validación contiene 480 sanas y 480 anómalas (50\% de prevalencia). Los datos se estandarizan con media y desviación del entrenamiento. En consecuencia, los escenarios son \emph{semisintéticos}: la captura real aporta la ventana operativa, los PIDs no sintéticos y las latencias, y la falla es inyectada.
+
+\begin{table}[t]
+\caption{Latencias nominales $\ell_i$ [ms] por PID en SAE J1850 PWM (41.6~kbps)}
+\label{tab:lat}
+\centering
+\footnotesize
+\begin{tabular}{lrlrlr}
+\toprule
+PID & $\ell_i$ & PID & $\ell_i$ & PID & $\ell_i$\\
+\midrule
+RPM & 22 & ECT & 28 & O2S11\_V & 32\\
+MAF & 24 & IAT & 28 & TP\_F & 34\\
+VSS & 25 & ENGLOAD & 30 & FUELSYS & 35\\
+LONGFT1 & 26 & SPARKADV & 31 & EGRVR & 36\\
+SHRTFT1 & 26 & VPWR & 29 & & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+El modelo de costo captura, por tanto, el costo \emph{relativo} entre PIDs y no la sobrecarga total de la cadena de adquisición (406~ms frente a $\approx$1{,}555~ms).
+
+\subsection{Evaluador de anomalías con caché}
+Para un estado $S$ se entrena un Isolation Forest~\cite{liu2008} (implementación de scikit-learn~\cite{pedregosa2011}; 40 árboles, contaminación 0.04, \texttt{random\_state}~$=$~semilla, un hilo) con las columnas de $S$ del conjunto de entrenamiento, y se calcula el $\Fone$ sobre la validación, donde las predicciones $-1$ son anomalías. El resultado se almacena en un diccionario con clave (nivel, máscara, semilla), por lo que la reevaluación del mismo estado cuesta $O(1)$. Se eligió Isolation Forest frente a One-Class SVM~\cite{scholkopf2001}, LOF~\cite{breunig2000} y autoencoders~\cite{hinton2006} por tres razones. (1)~\emph{Costo de entrenamiento}: es $O(t\,\psi\log\psi)$ para $t$ árboles y submuestras de tamaño $\psi$~\cite{liu2008} ($t=40$, $\psi\le256$), es decir, no crece con el número de muestras; como la búsqueda entrena un modelo en cada nodo expandido, este costo domina el tiempo total (Sección~V-B), mientras que One-Class SVM y LOF suelen ser cuadráticos en el número de muestras y un autoencoder exige optimización iterativa por estado. (2)~\emph{Invarianza a la dimensionalidad de $S$}: cada partición elige un eje y un umbral al azar, por lo que el mismo procedimiento sirve para $\lvert S\rvert\in[1,n]$ sin definir una métrica de distancia ni suponer normalidad multivariada. (3)~\emph{Entrenamiento solo con operación sana}: es no supervisado y no requiere fallas físicas etiquetadas. La comparación empírica con estos detectores queda como trabajo futuro.
+
+\subsection{Algoritmo $\Astar+\hphy$}
+El Algoritmo~\ref{alg:astar} resume la búsqueda. UCS y GBFS se obtienen cambiando la prioridad a $g$ y a $h$, respectivamente. Los empates se resuelven por menor $h$ y luego por menor máscara.
+
+\begin{algorithm}[t]
+\caption{$\Astar+\hphy$ sobre máscaras de bits}
+\label{alg:astar}
+\begin{algorithmic}[1]
+\Require $\ell,\,r,\,\Imeta,\,\Lmax,\,\tmeta$, evaluador $\Fone(\cdot)$
+\Ensure Estado meta $S^{*}$ y costo $g(S^{*})$, o fracaso
+\State $g[0]\gets0$;\ $\pi[0]\gets\varnothing$;\ $\mathcal{C}\gets\varnothing$
+\State $\mathcal{O}\gets\{(\hphy(0),\hphy(0),0)\}$ \Comment{cola de prioridad $(f,h,s)$}
+\While{$\mathcal{O}\neq\varnothing$}
+  \State $(f,h,s)\gets$ extraer mínimo de $\mathcal{O}$
+  \If{$s\in\mathcal{C}$}
+    \State \textbf{continuar}
+  \EndIf
+  \State $\mathcal{C}\gets\mathcal{C}\cup\{s\}$
+  \If{$s\neq0$ \textbf{y} $\Fone(s)\ge\tmeta$}
+    \State \Return $s,\ g[s]$ \Comment{reconstruir ruta con $\pi$}
+  \EndIf
+  \ForAll{$i\in\{0,\dots,n-1\}$ con $s\ \&\ 2^{i}=0$}
+    \State $s'\gets s\ |\ 2^{i}$;\ \ $g'\gets g[s]+\ell_i$
+    \If{$g'>\Lmax$}
+      \State \textbf{continuar} \Comment{poda por presupuesto}
+    \EndIf
+    \If{$s'\notin g$ \textbf{o} $g'<g[s']$}
+      \State $g[s']\gets g'$;\ $\pi[s']\gets s$
+      \State insertar $(g'+\hphy(s'),\ \hphy(s'),\ s')$ en $\mathcal{O}$
+    \EndIf
+  \EndFor
+\EndWhile
+\State \Return fracaso
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Diseño experimental}
+La Tabla~\ref{tab:levels} resume los tres niveles. Cada nivel se repite 10 veces con semillas 42--51; en cada repetición se reconstruye el escenario y se ejecutan UCS, GBFS y $\Astar+\hphy$, en ese orden, sobre un mismo evaluador (caché compartida). Las métricas son: tiempo de búsqueda (ms), nodos expandidos, costo $g(S^{*})$, factor de ramificación efectivo $b^{*}$ y $\Fone$. El factor $b^{*}$ resuelve $N+1=1+b^{*}+(b^{*})^{2}+\dots+(b^{*})^{d}$ por bisección~\cite{russell2020}, con $d=\lvert S^{*}\rvert$ y $N$ igual al número de nodos \emph{expandidos}.
+
+\begin{table}[t]
+\caption{Configuración de los niveles experimentales}
+\label{tab:levels}
+\centering
+\footnotesize
+\begin{tabular}{lccccrr}
+\toprule
+Nivel & $n$ & $\Lmax$ & $\tmeta$ & $\Imeta$ & $\sum\ell_i$ & Factibles\\
+ & & [ms] & & & [ms] & (no vacíos)\\
+\midrule
+1 & 6  & 180 & 0.88 & 1.45 & 160 & 63 / 63\\
+2 & 10 & 140 & 0.90 & 1.65 & 276 & 556 / 1{,}023\\
+3 & 14 & 115 & 0.92 & 1.80 & 406 & 946 / 16{,}383\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%======================================================================
+\section{Resultados Experimentales y Discusión}
+
+\subsection{Resultados cuantitativos}
+La Tabla~\ref{tab:results} presenta $\mu\pm\sigma$ sobre 10 repeticiones ($\sigma$ con $\mathrm{ddof}=1$); para $b^{*}$ y $\Fone$ se reporta solo la media.
+
+\begin{table*}[t]
+\caption{Resultados comparativos de UCS, GBFS y $\Astar+\hphy$ ($\mu\pm\sigma$, 10 repeticiones, semillas 42--51)}
+\label{tab:results}
+\centering
+\footnotesize
+\begin{tabular}{llccccc}
+\toprule
+Nivel & Algoritmo & Tiempo de búsqueda [ms] & Nodos expandidos & Costo $g(S^{*})$ [ms] & $b^{*}$ & $\Fone$\\
+\midrule
+1 ($n=6$)  & UCS  & $1171.58 \pm 534.18$ & $10.7 \pm 4.6$  & $50.2 \pm 7.9$ & 2.57 & 0.969\\
+           & GBFS & $0.11 \pm 0.02$      & $3.6 \pm 0.7$   & $50.2 \pm 7.9$ & 1.40 & 0.969\\
+           & $\Astar+\hphy$ & $0.14 \pm 0.06$ & $5.2 \pm 2.4$ & $50.2 \pm 7.9$ & 1.69 & 0.969\\
+\midrule
+2 ($n=10$) & UCS  & $4731.53 \pm 2017.20$ & $41.4 \pm 17.6$ & $58.6 \pm 7.5$ & 5.37 & 0.973\\
+           & GBFS & $185.73 \pm 511.09$   & $4.9 \pm 4.8$   & $58.8 \pm 8.2$ & 1.57 & 0.973\\
+           & $\Astar+\hphy$ & $0.68 \pm 0.65$ & $10.9 \pm 14.5$ & $58.6 \pm 7.5$ & 2.19 & 0.973\\
+\midrule
+3 ($n=14$) & UCS  & $6580.04 \pm 3929.69$ & $56.8 \pm 34.7$ & $59.0 \pm 9.0$  & 5.61 & 0.960\\
+           & GBFS & $789.29 \pm 452.19$   & $9.7 \pm 3.5$   & $84.1 \pm 11.3$ & 1.59 & 0.959\\
+           & $\Astar+\hphy$ & $911.28 \pm 584.82$ & $43.0 \pm 10.7$ & $69.9 \pm 11.0$ & 3.92 & 0.963\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.55\textwidth]{figura1_grafo_estados.png}
+\caption{Exploración del espacio de estados por $\Astar+\hphy$ en el Nivel 3 ($n=14$, $\Lmax=115$~ms, semilla 42). Los nodos se ordenan por profundidad $\lvert S\rvert$: frontera abierta (amarillo), expandidos (azul) y ruta solución (verde), con $S^{*}=\{\mathrm{RPM},\mathrm{LONGFT1},\mathrm{ECT}\}$ y $g(S^{*})=76$~ms.}
+\label{fig:graph}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.60\textwidth]{figura2_escalabilidad.png}
+\caption{Escalabilidad de UCS, GBFS y $\Astar+\hphy$ ($\mu\pm\sigma$, 10 repeticiones): nodos expandidos (izquierda) y tiempo de búsqueda (derecha) por nivel.}
+\label{fig:scal}
+\end{figure*}
+
+La Fig.~\ref{fig:graph} muestra que la expansión se concentra en pocos nodos de profundidades 1 a 3, mientras que la mayor parte de los estados generados permanece en la frontera abierta (profundidades 3 y 4) sin evaluarse. La ruta solución $\emptyset\to\{\mathrm{LONGFT1}\}\to\{\mathrm{RPM},\mathrm{LONGFT1}\}\to\{\mathrm{RPM},\mathrm{LONGFT1},\mathrm{ECT}\}$ acumula 26, 48 y 76~ms, por debajo de $\Lmax=115$~ms. No hay nodos podados porque ningún estado de profundidad 4 fue expandido y los de profundidad 5 superarían el presupuesto (mínimo de cinco PIDs: 123~ms). En la Fig.~\ref{fig:scal} los nodos de UCS crecen de 10.7 a 56.8, los de $\Astar+\hphy$ de 5.2 a 43.0 y los de GBFS de 3.6 a 9.7; el tiempo de UCS pasa de 1.2~s a 6.6~s, mientras que GBFS y $\Astar+\hphy$ permanecen por debajo de 1~s.
+
+\subsection{Discusión}
+\textbf{(a) Ahorro computacional frente a UCS.} UCS expande todos los estados con $g<C^{*}$, y cada expansión implica ajustar un Isolation Forest. $\Astar+\hphy$ reduce los nodos expandidos en 51.4\% (10.7$\to$5.2), 73.7\% (41.4$\to$10.9) y 24.3\% (56.8$\to$43.0), y el factor $b^{*}$ de 2.57$\to$1.69, 5.37$\to$2.19 y 5.61$\to$3.92. La ganancia menor del Nivel 3 es coherente con la laxitud de $\hphy$, que combina la máxima relevancia con la mínima latencia aunque correspondan a sensores distintos. La dispersión es alta ($10.9\pm14.5$ nodos en el Nivel 2), lo que indica distribuciones asimétricas entre semillas.
+
+El tiempo de búsqueda requiere cautela. En UCS el cociente tiempo/nodos es casi constante (109.5, 114.3 y 115.8~ms por nodo), por lo que el tiempo está dominado por el ajuste del Isolation Forest y no por la cola de prioridad. Como la caché se comparte y UCS corre primero, GBFS y $\Astar$ reutilizan estados ya evaluados; con heurística admisible, $\Astar$ expande un subconjunto de los estados de UCS (salvo empates en $g=C^{*}$), de modo que sus 0.14~ms y 0.68~ms en los Niveles 1 y 2 reflejan sobre todo aciertos de caché. En el Nivel 3, $\Astar$ alcanza 21.2~ms por nodo y GBFS 81.4~ms, evidencia de evaluaciones nuevas fuera del conjunto explorado por UCS. La reducción de 86.2\% del Nivel 3 (6580.04$\to$911.28~ms) debe leerse con esta salvedad; la de nodos es independiente del orden de ejecución.
+
+\textbf{(b) $\Astar$ frente a GBFS en el Nivel 3.} GBFS ordena solo por $\hphy$, que decrece al agregar sensores de alta relevancia sin considerar $\ell_i$. En el Nivel 3 esto eleva el costo a $84.1\pm11.3$~ms, 25.1~ms sobre el óptimo de UCS; la hipótesis es la acumulación de sensores redundantes o de latencia alta (la composición exacta de PIDs por corrida está en \texttt{resultados\_benchmark\_crudos.csv}). $\Astar+\hphy$ contiene el costo en $69.9\pm11.0$~ms (16.9\% menos que GBFS) con $\Fone=0.963$, frente a 0.959 de GBFS y 0.960 de UCS. Estas diferencias ($\le0.004$) carecen de $\sigma$ y no se consideran significativas. La ventaja de $\Astar$ sobre GBFS reside en la calidad de la solución, no en la eficiencia: GBFS expande menos nodos (9.7 frente a 43.0) con tiempo comparable (789.29 frente a 911.28~ms), y en los Niveles 1 y 2 también expande menos nodos con costo igual o apenas mayor (58.8 frente a 58.6~ms).
+
+\textbf{(c) Admisibilidad.} En los Niveles 1 y 2, el costo de $\Astar+\hphy$ coincide con el óptimo de UCS en media y desviación (50.2$\pm$7.9~ms y 58.6$\pm$7.5~ms; coincidencia de $\mu$ y $\sigma$, no verificada corrida por corrida), lo que es consistente con la admisibilidad y la optimalidad del Corolario~1. En el Nivel 3, en cambio, UCS (óptimo) obtiene 59.0$\pm$9.0~ms y $\Astar+\hphy$ 69.9$\pm$11.0~ms, un sobrecosto de 18.5\%. Esto refuta (A1) en ese nivel: existen estados con $\Fone\ge\tmeta$ y $I(S)<\Imeta$ para los cuales $\hphy$ sobreestima el costo restante, y la garantía no se aplica. La admisibilidad es, por tanto, condicional a que la meta exija información suficiente; un remedio es incluir $I(S)\ge\Imeta$ en la prueba de meta.
+
+\subsection{Amenazas a la validez}
+(i)~\emph{Datos semisintéticos}: diez PIDs son paramétricos y las fallas son inyectadas, por lo que los resultados no demuestran desempeño sobre fallas reales. (ii)~\emph{Relevancia con etiquetas de validación}: $r_i$ e $\Imeta$ usan las etiquetas del conjunto en que se mide $\Fone$, lo que puede favorecer la coherencia entre heurística y meta. (iii)~\emph{Duplicación parcial}: las anomalías copian filas del conjunto de entrenamiento, de modo que sus PIDs no perturbados repiten observaciones de entrenamiento. (iv)~\emph{Sesgo de caché}: el tiempo incluye el entrenamiento de Isolation Forest y depende del orden UCS$\to$GBFS$\to\Astar$. (v)~\emph{Inferencia estadística}: con 10 repeticiones y $\sigma$ comparable a $\mu$ no se realizaron pruebas de significancia (p.~ej., Wilcoxon pareado por semilla). (vi)~\emph{Definición de $b^{*}$}: se usan nodos expandidos y no generados. (vii)~\emph{Modelo de costo}: las latencias son constantes nominales (406~ms frente a $\approx$1{,}555~ms medidos) y la información es aditiva, sin redundancia.
+
+%======================================================================
+\section{Conclusiones y Trabajo Futuro}
+Se formuló la selección de PIDs OBD-II sobre un bus SAE J1850 PWM como búsqueda de costo mínimo con meta definida por el $\Fone$ de Isolation Forest, y se propuso $\hphy$, una heurística de $O(n)$ admisible y consistente bajo (A1). En tres escenarios semisintéticos sobre la captura de un Ford Focus 2002, $\Astar+\hphy$ alcanza $\Fone\ge0.959$ y reduce los nodos expandidos frente a UCS en 51.4\%, 73.7\% y 24.3\%, con costo igual al óptimo en los Niveles 1 y 2. En el Nivel 3 el costo supera el óptimo en 18.5\% porque (A1) no se cumple, pero es 16.9\% menor que el de GBFS. El ahorro de tiempo reportado está acoplado a la caché compartida y debe reevaluarse con caché aislada por algoritmo.
+
+Como trabajo futuro se plantea: (i) repetir el benchmark con caché vacía por algoritmo, separando el tiempo de búsqueda del de evaluación de $\Fone$, y añadir pruebas estadísticas pareadas; (ii) incorporar $I(S)\ge\Imeta$ a la prueba de meta o aprender $r_i$ con información mutua condicional para modelar redundancia; (iii) validar con fallas reales y calibrar $\ell_i$ desde la captura; (iv) extender el modelo a buses CAN (ISO 15765-4)~\cite{iso15765}, con otras latencias y presupuestos; y (v) desplegar en microcontroladores, donde la máscara entera y $\hphy$ son de bajo costo, precomputando una tabla de $\Fone$ por máscara o sustituyendo el Isolation Forest por un modelo ligero.
+
+%======================================================================
+{\footnotesize
+\begin{thebibliography}{99}
+\bibitem{sae1979} \textit{E/E Diagnostic Test Modes}, SAE Standard J1979, SAE International, Warrendale, PA, USA.
+\bibitem{sae1850} \textit{Class B Data Communications Network Interface}, SAE Standard J1850, SAE International, Warrendale, PA, USA.
+\bibitem{forscan} FORScan. [En línea]. Disponible: https://forscan.org
+\bibitem{chandola2009} V. Chandola, A. Banerjee y V. Kumar, ``Anomaly detection: A survey,'' \textit{ACM Comput. Surv.}, vol.~41, no.~3, art.~15, 2009.
+\bibitem{liu2008} F. T. Liu, K. M. Ting y Z.-H. Zhou, ``Isolation forest,'' en \textit{Proc. 8th IEEE Int. Conf. Data Mining (ICDM)}, Pisa, Italia, 2008, pp. 413--422.
+\bibitem{hart1968} P. E. Hart, N. J. Nilsson y B. Raphael, ``A formal basis for the heuristic determination of minimum cost paths,'' \textit{IEEE Trans. Syst. Sci. Cybern.}, vol.~SSC-4, no.~2, pp. 100--107, jul. 1968.
+\bibitem{peng2005} H. Peng, F. Long y C. Ding, ``Feature selection based on mutual information: Criteria of max-dependency, max-relevance, and min-redundancy,'' \textit{IEEE Trans. Pattern Anal. Mach. Intell.}, vol.~27, no.~8, pp. 1226--1238, ago. 2005.
+\bibitem{guyon2003} I. Guyon y A. Elisseeff, ``An introduction to variable and feature selection,'' \textit{J. Mach. Learn. Res.}, vol.~3, pp. 1157--1182, 2003.
+\bibitem{kohavi1997} R. Kohavi y G. H. John, ``Wrappers for feature subset selection,'' \textit{Artif. Intell.}, vol.~97, no.~1--2, pp. 273--324, 1997.
+\bibitem{bolon2014} V. Bolón-Canedo, I. Porto-Díaz, N. Sánchez-Maroño y A. Alonso-Betanzos, ``A framework for cost-based feature selection,'' \textit{Pattern Recognit.}, vol.~47, no.~7, pp. 2481--2489, jul. 2014.
+\bibitem{min2014} F. Min, Q. Hu y W. Zhu, ``Feature selection with test cost constraint,'' \textit{Int. J. Approx. Reason.}, vol.~55, no.~1, pp. 167--179, 2014.
+\bibitem{tindell1995} K. W. Tindell, A. Burns y A. J. Wellings, ``Calculating Controller Area Network (CAN) message response times,'' \textit{Control Eng. Pract.}, vol.~3, no.~8, pp. 1163--1169, 1995.
+\bibitem{davis2007} R. I. Davis, A. Burns, R. J. Bril y J. J. Lukkien, ``Controller Area Network (CAN) schedulability analysis: Refuted, revisited and revised,'' \textit{Real-Time Syst.}, vol.~35, no.~3, pp. 239--272, 2007.
+\bibitem{michailidis2025} E. T. Michailidis, A. Panagiotopoulou y A. Papadakis, ``A review of OBD-II-based machine learning applications for sustainable, efficient, secure, and safe vehicle driving,'' \textit{Sensors}, vol.~25, no.~13, art. 4057, 2025.
+\bibitem{muter2011} M. Müter y N. Asaj, ``Entropy-based anomaly detection for in-vehicle networks,'' en \textit{Proc. IEEE Intelligent Vehicles Symp. (IV)}, Baden-Baden, Alemania, 2011, pp. 1110--1115.
+\bibitem{narayanan2016} S. N. Narayanan, S. Mittal y A. Joshi, ``OBD\_SecureAlert: An anomaly detection system for vehicles,'' en \textit{Proc. IEEE Int. Conf. Smart Computing Workshops (SMARTCOMP Workshops)}, 2016.
+\bibitem{hanselmann2020} M. Hanselmann, T. Strauss, K. Dormann y H. Ulmer, ``CANet: An unsupervised intrusion detection system for high dimensional CAN bus data,'' \textit{IEEE Access}, vol.~8, pp. 58194--58205, 2020.
+\bibitem{doran1966} J. E. Doran y D. Michie, ``Experiments with the graph traverser program,'' \textit{Proc. R. Soc. Lond. A}, vol.~294, no.~1437, pp. 235--259, 1966.
+\bibitem{dechter1985} R. Dechter y J. Pearl, ``Generalized best-first search strategies and the optimality of A*,'' \textit{J. ACM}, vol.~32, no.~3, pp. 505--536, 1985.
+\bibitem{russell2020} S. Russell y P. Norvig, \textit{Artificial Intelligence: A Modern Approach}, 4.ª ed. Hoboken, NJ, USA: Pearson, 2020.
+\bibitem{ross2014} B. C. Ross, ``Mutual information between discrete and continuous data sets,'' \textit{PLoS ONE}, vol.~9, no.~2, art. e87357, 2014.
+\bibitem{fayyad1996} U. Fayyad, G. Piatetsky-Shapiro y P. Smyth, ``From data mining to knowledge discovery in databases,'' \textit{AI Mag.}, vol.~17, no.~3, pp. 37--54, 1996.
+\bibitem{pedregosa2011} F. Pedregosa \textit{et al.}, ``Scikit-learn: Machine learning in Python,'' \textit{J. Mach. Learn. Res.}, vol.~12, pp. 2825--2830, 2011.
+\bibitem{scholkopf2001} B. Schölkopf, J. C. Platt, J. Shawe-Taylor, A. J. Smola y R. C. Williamson, ``Estimating the support of a high-dimensional distribution,'' \textit{Neural Comput.}, vol.~13, no.~7, pp. 1443--1471, 2001.
+\bibitem{breunig2000} M. M. Breunig, H.-P. Kriegel, R. T. Ng y J. Sander, ``LOF: Identifying density-based local outliers,'' en \textit{Proc. ACM SIGMOD Int. Conf. Management of Data}, Dallas, TX, USA, 2000, pp. 93--104.
+\bibitem{hinton2006} G. E. Hinton y R. R. Salakhutdinov, ``Reducing the dimensionality of data with neural networks,'' \textit{Science}, vol.~313, no.~5786, pp. 504--507, 2006.
+\bibitem{iso15765} \textit{Road vehicles---Diagnostic communication over Controller Area Network (DoCAN)---Part 4: Requirements for emissions-related systems}, ISO Standard 15765-4.
+\end{thebibliography}}
+
+\end{document}
